@@ -11,9 +11,9 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>GBA Camera</string>
+    <string>PixelForge Cam</string>
     <key>CFBundleDisplayName</key>
-    <string>GBA Camera</string>
+    <string>PixelForge Cam</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -32,11 +32,9 @@
         <string>UIInterfaceOrientationPortrait</string>
     </array>
     <key>NSCameraUsageDescription</key>
-    <string>GBA Camera uses the camera to apply retro Game Boy Advance visual effects in real-time.</string>
+    <string>Retro Pixel Cam uses the camera to capture retro-styled photos with authentic 4-shade grayscale processing.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
-    <string>GBA Camera saves your retro-styled photos to your photo library.</string>
-    <key>NSPhotoLibraryUsageDescription</key>
-    <string>GBA Camera can access your photo library to apply retro effects to existing photos.</string>
+    <string>Retro Pixel Cam saves your retro-styled photos to your photo library.</string>
     <key>UIRequiredDeviceCapabilities</key>
     <array>
         <string>metal</string>

@@ -1,0 +1,29 @@
+# Xcode
+*.xcodeproj
+*.xcuserdata
+*.xcworkspace
+DerivedData/
+build/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Node
+node_modules/
+package-lock.json
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# IDE
+.vscode/
+*.swp
+*.swo
+*~
+
+# Temporary
+*.log
+*.tmp

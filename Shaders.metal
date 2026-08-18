@@ -1,27 +1,51 @@
+// MARK: - Shaders.metal
+// PixelForge Cam — M64282FP CMOS Sensor ISP Emulation
 //
-//  Shaders.metal
-//  PixelForge VM — GBA Display Hardware Emulation
-//
-//  Three-stage pipeline:
-//  1. quantize_rgb555: BGRA8888 camera → RGB555 VRAM
-//  2. mode3_fragment: VRAM → RGB888 framebuffer (GBA Mode 3)
-//  3. crt_composite: framebuffer → screen with CRT effects
-//
+// Two-stage pipeline:
+// 1. isp_process: Camera BGRA8888 → processed 128×128 output
+// 2. display_fragment: Output → screen with retro display effects
 
 #include <metal_stdlib>
 using namespace metal;
 
-// MARK: - Types
+// MARK: - Types (must match Swift CameraRegisters layout exactly)
 
-struct GBARegs {
-    uint16_t DISPCNT;
-    uint16_t DISPSTAT;
-    uint16_t VCOUNT;
-    uint16_t BG0CNT;
-    uint16_t BG1CNT;
-    uint16_t BG2CNT;
-    uint16_t BG3CNT;
-    uint16_t padding[4];
+struct CameraRegisters {
+    // CR0 — Capture Control
+    uint8_t formatMode;     // bits 0-1
+    uint8_t mirrorMode;     // bits 2-3
+    uint16_t exposure;      // bits 4-19
+    uint8_t gain;           // bits 20-27
+    
+    // CR1 — Exposure Window
+    uint8_t exposureMin;
+    uint8_t exposureMax;
+    uint8_t exposureStep;
+    uint8_t exposureTarget;
+    
+    // CR2 — Edge/Threshold
+    uint8_t threshold;
+    uint8_t sharpness;
+    uint8_t noiseReduction;
+    uint8_t contrast;
+    
+    // CR3 — Dither Matrix
+    uint8_t ditherA;
+    uint8_t ditherB;
+    uint8_t ditherC;
+    uint8_t ditherD;
+    
+    // CR5 — Color Bias
+    uint8_t biasR;
+    uint8_t biasG;
+    uint8_t biasB;
+    uint8_t biasY;
+    
+    // CR7 — Output Control
+    uint8_t reserved;
+    uint8_t outputWidth;
+    uint8_t outputHeight;
+    uint8_t outputFlip;
 };
 
 struct VertexOut {
@@ -31,7 +55,7 @@ struct VertexOut {
 
 // MARK: - Vertex Shader (fullscreen triangle)
 
-vertex VertexOut vertex_fullscreen(uint vid [[stage_in]]) {
+vertex VertexOut display_vertex(uint vid [[stage_in]]) {
     // Fullscreen triangle: covers screen with verts at (-1,-1), (3,-1), (-1,3)
     float2 pos = float2(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0);
     float2 uv = pos * 0.5 + 0.5;
@@ -39,112 +63,148 @@ vertex VertexOut vertex_fullscreen(uint vid [[stage_in]]) {
     return { float4(pos, 0, 1), uv };
 }
 
-// MARK: - Stage 1: RGB555 Quantize (Compute)
-// Camera BGRA8888 → RGB555 → VRAM texture
-// Hardware-accurate: TRUNCATE, don't round (real GBA wire behavior)
+// MARK: - M64282FP ISP Emulation (Main Kernel)
+// Input: iPhone camera (BGRA8888, any resolution)
+// Output: 128×128, processed image (ready for 2-bit quantization)
 
-kernel void quantize_rgb555(
+/// Bayer 4×4 dither lookup
+float dither4x4(uint2 pos, constant CameraRegisters &reg) {
+    int x = int(pos.x) & 3;
+    int y = int(pos.y) & 3;
+    
+    float a = float(reg.ditherA) / 16.0;
+    float b = float(reg.ditherB) / 16.0;
+    float c = float(reg.ditherC) / 16.0;
+    float d = float(reg.ditherD) / 16.0;
+    
+    float4 rowA = float4(a, b, a, b);
+    float4 rowB = float4(c, d, c, d);
+    
+    if (y == 0 || y == 2) return rowA[x];
+    return rowB[x];
+}
+
+/// Mirror UV coordinates
+float2 applyMirror(float2 uv, uint8_t mode) {
+    switch (mode & 0x03) {
+        case 1: uv.x = 1.0 - uv.x; break;
+        case 2: uv.y = 1.0 - uv.y; break;
+        case 3: uv = 1.0 - uv; break;
+        default: break;
+    }
+    return uv;
+}
+
+/// Main ISP kernel — emulates M64282FP DSP pipeline
+kernel void isp_process(
     texture2d<float, access::read> camera [[texture(0)]],
-    texture2d<uint16_t, access::write> vram [[texture(1)]],
+    texture2d<float, access::write> output [[texture(1)]],
+    constant CameraRegisters &reg [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
-    if (gid.x >= 240 || gid.y >= 160) return;
+    const uint16_t outW = max(uint16_t(reg.outputWidth), 1);
+    const uint16_t outH = max(uint16_t(reg.outputHeight), 1);
     
-    // Sample camera at this position (camera is larger, need to scale UV)
-    float2 uv = float2(float(gid.x) / 240.0, float(gid.y) / 160.0);
-    constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float4 bgra = camera.sample(s, uv);
+    if (gid.x >= outW || gid.y >= outH) return;
     
-    // BGRA → RGB (camera format is BGRA)
-    float r = bgra.b * 31.0;
-    float g = bgra.g * 31.0;
-    float b = bgra.r * 31.0;
+    // Map output pixel to camera UV
+    float2 uv = float2(float(gid.x) / float(outW), float(gid.y) / float(outH));
     
-    // Hardware truncation (NOT rounding — matches GBA silicon)
-    uint16_t r5 = uint16_t(r);
-    uint16_t g5 = uint16_t(g);
-    uint16_t b5 = uint16_t(b);
+    // Apply mirror from CR0
+    uv = applyMirror(uv, reg.mirrorMode);
     
-    // Clamp to 5 bits
-    r5 = min(r5, 31);
-    g5 = min(g5, 31);
-    b5 = min(b5, 31);
+    // Sample camera (linear for smooth downsampling)
+    constexpr sampler camSamp(filter::linear, address::clamp_to_edge);
+    float4 bgra = camera.sample(camSamp, uv);
+    float3 rgb = float3(bgra.b, bgra.g, bgra.r);  // BGRA → RGB
     
-    // Pack: 0bbbbbgggggrrrrr
-    uint16_t packed = r5 | (g5 << 5) | (b5 << 10);
+    // Stage 1: Exposure adjustment
+    float exposure = float(reg.exposure) / 65535.0;
+    rgb *= (1.0 + exposure);
     
-    vram.write(packed, gid);
-}
-
-// MARK: - Stage 2: Mode 3 Fragment Shader
-// VRAM RGB555 → RGB888 framebuffer
-// Emulates GBA Mode 3 bitmap display (240×160, 15-bit color)
-
-fragment float4 mode3_fragment(
-    VertexOut in [[stage_in]],
-    texture2d<uint16_t> vram [[texture(0)]],
-    constant GBARegs &reg [[buffer(0)]]
-) {
-    constexpr sampler s(coord::pixel, filter::nearest);
+    // Stage 2: Gain
+    float gain = float(reg.gain) / 128.0;
+    rgb *= gain;
     
-    uint2 pix = uint2(in.texCoord * float2(240.0, 160.0));
-    pix = clamp(pix, uint2(0,0), uint2(239,159));
+    // Stage 3: Color bias
+    rgb.r *= float(reg.biasR) / 128.0;
+    rgb.g *= float(reg.biasG) / 128.0;
+    rgb.b *= float(reg.biasB) / 128.0;
     
-    // Read RGB555 from VRAM
-    uint16_t raw = vram.read(pix).r;
+    // Stage 4: Luminance
+    float lum = dot(rgb, float3(0.299, 0.587, 0.114));
     
-    // Expand to RGB888 (lower 3 bits = 0, hardware-accurate)
-    float3 color;
-    color.r = float((raw & 0x1F) << 3) / 255.0;
-    color.g = float(((raw >> 5) & 0x1F) << 3) / 255.0;
-    color.b = float(((raw >> 10) & 0x1F) << 3) / 255.0;
+    // Stage 5: Contrast
+    float contrast = float(reg.contrast) / 128.0;
+    lum = (lum - 0.5) * contrast + 0.5;
+    lum = saturate(lum);
     
-    // VBLANK check: VCOUNT >= 160 means VBLANK period
-    // Real GBA outputs black during VBLANK
-    if (reg.VCOUNT >= 160) {
-        return float4(0.0, 0.0, 0.0, 1.0);
+    // Stage 6: Format mode processing
+    float finalGray = lum;
+    switch (reg.formatMode & 0x03) {
+        case 0: break;  // Normal
+        case 1: finalGray = step(0.5, lum); break;  // 2-shade
+        case 2: finalGray = saturate(lum * 1.5 - 0.25); break;  // High contrast
+        case 3: finalGray = 1.0 - lum; break;  // Negative
     }
     
-    return float4(color, 1.0);
+    // Stage 7: Bayer dithering
+    float dither = dither4x4(gid, reg);
+    float dithered = finalGray + (dither - 0.5) * 0.25;
+    dithered = saturate(dithered);
+    
+    // Stage 8: Quantize to 4 levels (2-bit)
+    // Retro green palette (original, NOT Nintendo's exact values)
+    float4 palette[4];
+    palette[0] = float4(0.10, 0.22, 0.10, 1.0);   // Darkest
+    palette[1] = float4(0.28, 0.45, 0.22, 1.0);   // Dark
+    palette[2] = float4(0.50, 0.70, 0.30, 1.0);   // Light
+    palette[3] = float4(0.75, 0.90, 0.40, 1.0);   // Lightest
+    
+    float index = dithered * 3.0;
+    float3 color;
+    if (index < 0.5) color = palette[0].rgb;
+    else if (index < 1.5) color = palette[1].rgb;
+    else if (index < 2.5) color = palette[2].rgb;
+    else color = palette[3].rgb;
+    
+    output.write(float4(color, 1.0), gid);
 }
 
-// MARK: - Stage 3: CRT Composite Fragment Shader
-// Framebuffer → screen with authentic LCD characteristics
+// MARK: - Display Shader
+// Renders the 128×128 camera output to screen with retro display effects
 
-fragment float4 crt_composite(
+fragment float4 display_fragment(
     VertexOut in [[stage_in]],
     texture2d<float> frame [[texture(0)]]
 ) {
-    constexpr sampler s(filter::linear);
+    constexpr sampler s(filter::nearest);  // Nearest-neighbor for pixelated look
     
     float2 uv = in.texCoord;
     
     // Barrel distortion (subtle CRT curvature)
     float2 c = uv * 2.0 - 1.0;
     float r2 = dot(c, c);
-    float2 distorted = c / (1.0 + r2 * 0.02) * 0.5 + 0.5;
+    float2 distorted = c / (1.0 + r2 * 0.015) * 0.5 + 0.5;
     
     // Bounds check
     if (distorted.x < 0 || distorted.x > 1 || distorted.y < 0 || distorted.y > 1) {
         return float4(0, 0, 0, 1);
     }
     
-    // Chromatic aberration (subtle)
-    float ca = 0.0008;
+    // Chromatic aberration
+    float ca = 0.0006;
     float3 color;
     color.r = frame.sample(s, distorted + float2(ca, 0)).r;
     color.g = frame.sample(s, distorted).g;
     color.b = frame.sample(s, distorted - float2(ca, 0)).b;
     
-    // Scanline darkening (LCD row structure)
-    float sl = sin(distorted.y * 160.0 * M_PI_F) * 0.10 + 0.90;
+    // Scanline darkening
+    float sl = sin(distorted.y * 128.0 * M_PI_F) * 0.08 + 0.92;
     color *= sl;
     
-    // Vignette (viewing angle falloff)
-    color *= max(1.0 - r2 * 0.3, 0.0);
-    
-    // Slight warm tint (original GBA screen characteristic)
-    color *= float3(1.01, 1.0, 0.97);
+    // Vignette
+    color *= max(1.0 - r2 * 0.25, 0.0);
     
     return float4(color, 1.0);
 }

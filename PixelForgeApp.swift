@@ -1,17 +1,18 @@
-//
-//  PixelForgeApp.swift
-//  PixelForge: Retro Cam — A GBA Display Hardware Fantasy VM
-//
+// MARK: - PixelForgeApp.swift
+// PixelForge Cam — App Entry Point
+// A fantasy VM emulating the Game Boy Camera module (MBC-N10) ISP pipeline
 
 import SwiftUI
 
 @main
-struct PixelForgeApp: App {
+struct PixelForgeCamApp: App {
     var body: some Scene {
         WindowGroup {
-            RetroCameraView()
-                .preferredColorScheme(.dark)
-                .statusBarHidden()
+            if let view = RetroCameraView() {
+                view.preferredColorScheme(.dark).statusBarHidden()
+            } else {
+                Text("Metal not supported").foregroundColor(.red)
+            }
         }
     }
 }
