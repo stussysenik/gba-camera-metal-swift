@@ -8,44 +8,50 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// MARK: - Types (must match Swift CameraRegisters layout exactly)
+// MARK: - Types (must match Swift CameraRegisters.pack() layout exactly)
+// Layout: 8 x UInt32 = 32 bytes, little-endian
 
 struct CameraRegisters {
-    // CR0 — Capture Control
-    uint8_t formatMode;     // bits 0-1
-    uint8_t mirrorMode;     // bits 2-3
-    uint16_t exposure;      // bits 4-19
-    uint8_t gain;           // bits 20-27
+    // CR0 (bytes 0-3)
+    uint8_t formatMode;     // byte 0, bits 0-3
+    uint8_t mirrorMode;     // byte 1, bits 0-1
+    uint16_t exposure;      // bytes 2-3
     
-    // CR1 — Exposure Window
-    uint8_t exposureMin;
-    uint8_t exposureMax;
-    uint8_t exposureStep;
-    uint8_t exposureTarget;
+    // CR1 (bytes 4-7)
+    uint8_t gain;           // byte 4
+    uint8_t exposureMin;    // byte 5
+    uint8_t exposureMax;    // byte 6
+    uint8_t exposureTarget; // byte 7
     
-    // CR2 — Edge/Threshold
-    uint8_t threshold;
-    uint8_t sharpness;
-    uint8_t noiseReduction;
-    uint8_t contrast;
+    // CR2 (bytes 8-11)
+    uint8_t threshold;      // byte 8
+    uint8_t sharpness;      // byte 9
+    uint8_t noiseReduction; // byte 10
+    uint8_t contrast;       // byte 11
     
-    // CR3 — Dither Matrix
-    uint8_t ditherA;
-    uint8_t ditherB;
-    uint8_t ditherC;
-    uint8_t ditherD;
+    // CR3 (bytes 12-15)
+    uint8_t ditherA;        // byte 12
+    uint8_t ditherB;        // byte 13
+    uint8_t ditherC;        // byte 14
+    uint8_t ditherD;        // byte 15
     
-    // CR5 — Color Bias
-    uint8_t biasR;
-    uint8_t biasG;
-    uint8_t biasB;
-    uint8_t biasY;
+    // CR4 (bytes 16-19) — reserved
+    uint8_t cr4_pad[4];
     
-    // CR7 — Output Control
-    uint8_t reserved;
-    uint8_t outputWidth;
-    uint8_t outputHeight;
-    uint8_t outputFlip;
+    // CR5 (bytes 20-23)
+    uint8_t biasR;          // byte 20
+    uint8_t biasG;          // byte 21
+    uint8_t biasB;          // byte 22
+    uint8_t biasY;          // byte 23
+    
+    // CR6 (bytes 24-27) — reserved
+    uint8_t cr6_pad[4];
+    
+    // CR7 (bytes 28-31)
+    uint8_t cr7_pad;        // byte 28
+    uint8_t outputWidth;    // byte 29
+    uint8_t outputHeight;   // byte 30
+    uint8_t outputFlip;     // byte 31
 };
 
 struct VertexOut {
@@ -55,7 +61,7 @@ struct VertexOut {
 
 // MARK: - Vertex Shader (fullscreen triangle)
 
-vertex VertexOut display_vertex(uint vid [[stage_in]]) {
+vertex VertexOut display_vertex(uint vid [[vertex_id]]) {
     // Fullscreen triangle: covers screen with verts at (-1,-1), (3,-1), (-1,3)
     float2 pos = float2(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0);
     float2 uv = pos * 0.5 + 0.5;
@@ -97,13 +103,13 @@ float2 applyMirror(float2 uv, uint8_t mode) {
 
 /// Main ISP kernel — emulates M64282FP DSP pipeline
 kernel void isp_process(
-    texture2d<float, access::read> camera [[texture(0)]],
+    texture2d<float, access::sample> camera [[texture(0)]],
     texture2d<float, access::write> output [[texture(1)]],
     constant CameraRegisters &reg [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
-    const uint16_t outW = max(uint16_t(reg.outputWidth), 1);
-    const uint16_t outH = max(uint16_t(reg.outputHeight), 1);
+    const uint16_t outW = max(uint16_t(reg.outputWidth), uint16_t(1));
+    const uint16_t outH = max(uint16_t(reg.outputHeight), uint16_t(1));
     
     if (gid.x >= outW || gid.y >= outH) return;
     

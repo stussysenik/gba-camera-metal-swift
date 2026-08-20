@@ -8,9 +8,20 @@ import MetalKit
 import AVFoundation
 import CoreVideo
 
+// MARK: - Camera Delegate
+
+private class CameraDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    let onFrame: (CVPixelBuffer) -> Void
+    init(onFrame: @escaping (CVPixelBuffer) -> Void) { self.onFrame = onFrame }
+    func captureOutput(_ o: AVCaptureOutput, didOutput sb: CMSampleBuffer, from c: AVCaptureConnection) {
+        guard let pb = CMSampleBufferGetImageBuffer(sb) else { return }
+        onFrame(pb)
+    }
+}
+
 // MARK: - Retro Camera VM
 
-class RetroCamVM: NSObject, ObservableObject {
+class RetroCamVM: ObservableObject {
     // Hardware state
     var registers = CameraRegisters()
     var imageBuffer = ImageBuffer()
@@ -32,6 +43,9 @@ class RetroCamVM: NSObject, ObservableObject {
     let videoOutput = AVCaptureVideoDataOutput()
     let sessionQ = DispatchQueue(label: "cam.session")
     let videoQ = DispatchQueue(label: "cam.video")
+    private lazy var camDelegate = CameraDelegate { [weak self] pb in
+        DispatchQueue.main.async { self?.feedCameraFrame(pb) }
+    }
     
     // Published UI state
     @Published var captureProgress: Float = 0
@@ -66,7 +80,6 @@ class RetroCamVM: NSObject, ObservableObject {
         ispPipeline = isp
         displayPipeline = disp
         
-        super.init()
         setupCamera()
     }
     
@@ -84,7 +97,7 @@ class RetroCamVM: NSObject, ObservableObject {
               let input = try? AVCaptureDeviceInput(device: cam) else { return }
         if session.canAddInput(input) { session.addInput(input) }
         videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-        videoOutput.setSampleBufferDelegate(self, queue: videoQ)
+        videoOutput.setSampleBufferDelegate(camDelegate, queue: videoQ)
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
     }
     
@@ -94,10 +107,11 @@ class RetroCamVM: NSObject, ObservableObject {
     // MARK: - Camera Feed
     
     func feedCameraFrame(_ pb: CVPixelBuffer) {
+        guard let cache = textureCache else { return }
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         var cvTex: CVMetalTexture?
-        CVMetalTextureCacheCreateTextureFromImage(nil, textureCache, pb, nil, .bgra8Unorm, w, h, 0, &cvTex)
-        if let cvTex = cvTex { cameraTexture = CVMetalTextureGetTexture(cvTex) }
+        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pb, nil, .bgra8Unorm, w, h, 0, &cvTex)
+        if let cvTex { cameraTexture = CVMetalTextureGetTexture(cvTex) }
     }
     
     // MARK: - Capture
@@ -152,17 +166,6 @@ class RetroCamVM: NSObject, ObservableObject {
     }
 }
 
-// MARK: - Camera Delegate
 
-extension RetroCamVM: AVCaptureVideoDataOutputSampleBufferDelegate {
-    func captureOutput(_ o: AVCaptureOutput, didOutput sb: CMSampleBuffer, from c: AVCaptureConnection) {
-        guard let pb = CMSampleBufferGetImageBuffer(sb) else { return }
-        DispatchQueue.main.async { [weak self] in
-            self?.feedCameraFrame(pb)
-        }
-    }
-}
-
-// MARK: - MTLRenderPipelineDescriptor Helper
 
 

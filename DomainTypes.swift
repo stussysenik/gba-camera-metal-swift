@@ -161,32 +161,38 @@ struct CameraRegisters {
     var outputFlip: MirrorMode = .none
     
     /// Pack to raw UInt32 array for Metal shader
+    /// Layout must match Metal CameraRegisters struct exactly (32 bytes)
     func pack() -> [UInt32] {
+        // CR0: formatMode(0) | mirrorMode(8) | exposure(16)
         let cr0 = UInt32(formatMode.rawValue)
-                  | UInt32(mirrorMode.rawValue) << 4
-                  | UInt32(exposure.value) << 8
-                  | UInt32(gain.multiplier * 128.0) << 24
+                  | UInt32(mirrorMode.rawValue) << 8
+                  | UInt32(exposure.value) << 16
         
-        let cr1 = UInt32(exposureMin)
-                  | UInt32(exposureMax) << 8
-                  | UInt32(exposureStep) << 16
+        // CR1: gain(0) | exposureMin(8) | exposureMax(16) | exposureTarget(24)
+        let cr1 = UInt32(gain.multiplier * 128.0)
+                  | UInt32(exposureMin) << 8
+                  | UInt32(exposureMax) << 16
                   | UInt32(exposureTarget) << 24
         
+        // CR2: threshold(0) | sharpness(8) | noiseReduction(16) | contrast(24)
         let cr2 = UInt32(threshold)
                   | UInt32(sharpness) << 8
                   | UInt32(noiseReduction) << 16
                   | UInt32(contrast) << 24
         
+        // CR3: ditherA(0) | ditherB(8) | ditherC(16) | ditherD(24)
         let cr3 = UInt32(ditherMatrix.a)
                   | UInt32(ditherMatrix.b) << 8
                   | UInt32(ditherMatrix.c) << 16
                   | UInt32(ditherMatrix.d) << 24
         
+        // CR5: biasR(0) | biasG(8) | biasB(16) | biasY(24)
         let cr5 = UInt32(biasR)
                   | UInt32(biasG) << 8
                   | UInt32(biasB) << 16
                   | UInt32(biasY) << 24
         
+        // CR7: outputWidth(8) | outputHeight(16) | outputFlip(24)
         let cr7 = UInt32(outputResolution.width) << 8
                   | UInt32(outputResolution.height) << 16
                   | UInt32(outputFlip.rawValue) << 24

@@ -121,8 +121,8 @@ class RetroCamTests: XCTestCase {
     }
     
     func test_gainMultiplier() {
-        let gain = Gain(256)
-        XCTAssertEqual(gain.multiplier, 2.0, accuracy: 0.01)
+        let gain = Gain(200)
+        XCTAssertEqual(gain.multiplier, 200.0/128.0, accuracy: 0.01)
     }
     
     // MARK: - FormatMode Tests
